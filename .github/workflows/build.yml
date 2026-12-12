@@ -37,9 +37,15 @@ jobs:
             sleep 20
           done
 
+          echo "=== 생성된 APK 파일 찾기 ==="
+          find . -name "*.apk" -print || true
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: "**/*.apk"
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            **/build/outputs/apk/debug/*.apk
+            **/*.apk
           if-no-files-found: warn
