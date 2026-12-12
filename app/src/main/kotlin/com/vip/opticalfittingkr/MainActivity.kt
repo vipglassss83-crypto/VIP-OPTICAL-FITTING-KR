@@ -8,6 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
@@ -52,12 +55,12 @@ class MainActivity : AppCompatActivity() {
 
     private val tintOptions = listOf(
         TintOption("투명", "Clear", 255, 255, 255, 0, "눈매와 표정이 그대로 드러나 실내·상담용으로 자연스러움"),
-        TintOption("브라운", "Brown", 139, 87, 42, 35, "인상이 부드러워지며 야외·운전 시 눈부심 완화에 적합"),
-        TintOption("그린", "Green", 68, 122, 76, 25, "눈의 피로를 줄이고 차분하면서 세련된 느낌 연출"),
-        TintOption("블루", "Blue", 48, 108, 178, 20, "시원하고 도시적인 인상을 주며 가벼운 포인트로 활용 가능"),
-        TintOption("옐로우", "Yellow", 224, 182, 48, 15, "흐린 날이나 저조도 환경에서 시야 대비감을 살리는 톤"),
-        TintOption("퍼플", "Purple", 142, 92, 178, 25, "감각적인 패션 포인트를 주며 부드러운 컬러 밸런스 형성"),
-        TintOption("변색그레이", "Photo Gray", 42, 46, 52, 45, "햇빛 환경에서 선글라스처럼 차분하고 깔끔한 톤 변화")
+        TintOption("브라운", "Brown", 145, 92, 46, 35, "인상이 부드러워지며 야외·운전 시 눈부심 완화에 적합"),
+        TintOption("그린", "Green", 68, 126, 78, 25, "눈의 피로를 줄이고 차분하면서 세련된 느낌 연출"),
+        TintOption("블루", "Blue", 52, 112, 182, 20, "시원하고 도시적인 인상을 주며 가벼운 포인트로 활용 가능"),
+        TintOption("옐로우", "Yellow", 226, 184, 52, 15, "흐린 날이나 저조도 환경에서 시야 대비감을 살리는 톤"),
+        TintOption("퍼플", "Purple", 144, 94, 180, 25, "감각적인 패션 포인트를 주며 부드러운 컬러 밸런스 형성"),
+        TintOption("변색그레이", "Photo Gray", 52, 56, 62, 45, "햇빛 환경에서 선글라스처럼 차분하고 깔끔한 톤 변화")
     )
 
     private var selectedTintIndex = 0
@@ -224,38 +227,60 @@ class MainActivity : AppCompatActivity() {
         val rightCenterX = rightEye?.x ?: (box.left + box.width() * 0.68f)
         val rightCenterY = rightEye?.y ?: (box.top + box.height() * 0.38f)
 
-        val lensWidth = eyeDist * 0.72f
-        val lensHeight = eyeDist * 0.54f
-        val cornerRadius = lensHeight * 0.28f
-
-        val tintAlpha = ((progress / 80f) * 205f).toInt().coerceIn(0, 215)
-        val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(tintAlpha, option.red, option.green, option.blue)
-            style = Paint.Style.FILL
-        }
+        // 안경 렌즈 안쪽 규격에 맞게 폭·높이 축소 (테 바깥으로 튀어나오지 않도록 보정)
+        val lensWidth = eyeDist * 0.56f
+        val lensHeight = eyeDist * 0.38f
+        val cornerRadius = lensHeight * 0.36f
 
         val midX = (leftCenterX + rightCenterX) / 2f
         val midY = (leftCenterY + rightCenterY) / 2f
 
-        canvas.save()
-        canvas.rotate(-face.headEulerAngleZ, midX, midY)
+        val lensPath = Path().apply {
+            val leftLens = RectF(
+                leftCenterX - lensWidth / 2f,
+                leftCenterY - lensHeight / 2f,
+                leftCenterX + lensWidth / 2f,
+                leftCenterY + lensHeight / 2f
+            )
+            val rightLens = RectF(
+                rightCenterX - lensWidth / 2f,
+                rightCenterY - lensHeight / 2f,
+                rightCenterX + lensWidth / 2f,
+                rightCenterY + lensHeight / 2f
+            )
+            addRoundRect(leftLens, cornerRadius, cornerRadius, Path.Direction.CW)
+            addRoundRect(rightLens, cornerRadius, cornerRadius, Path.Direction.CW)
 
-        val leftLens = RectF(
-            leftCenterX - lensWidth / 2f,
-            leftCenterY - lensHeight / 2f,
-            leftCenterX + lensWidth / 2f,
-            leftCenterY + lensHeight / 2f
-        )
-        val rightLens = RectF(
-            rightCenterX - lensWidth / 2f,
-            rightCenterY - lensHeight / 2f,
-            rightCenterX + lensWidth / 2f,
-            rightCenterY + lensHeight / 2f
-        )
+            val rotMatrix = Matrix().apply {
+                setRotate(-face.headEulerAngleZ, midX, midY)
+            }
+            transform(rotMatrix)
+        }
 
-        canvas.drawRoundRect(leftLens, cornerRadius, cornerRadius, tintPaint)
-        canvas.drawRoundRect(rightLens, cornerRadius, cornerRadius, tintPaint)
-        canvas.restore()
+        // 렌즈 전용 오프스크린 레이어에 틴트를 그린 뒤 MULTIPLY로 자연스럽게 합성
+        val tintLayer = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+        val tintCanvas = Canvas(tintLayer)
+
+        val tintAlpha = ((progress / 80f) * 165f).toInt().coerceIn(0, 175)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(tintAlpha, option.red, option.green, option.blue)
+            style = Paint.Style.FILL
+        }
+        tintCanvas.drawPath(lensPath, fillPaint)
+
+        // 렌즈 경계에 은은한 광택(반사) 라인 추가
+        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((tintAlpha * 0.35f).toInt().coerceIn(0, 80), 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = (eyeDist * 0.022f).coerceAtLeast(2f)
+        }
+        tintCanvas.drawPath(lensPath, sheenPaint)
+
+        val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+        }
+        canvas.drawBitmap(tintLayer, 0f, 0f, blendPaint)
+        tintLayer.recycle()
 
         ivPhoto.setImageBitmap(result)
     }
