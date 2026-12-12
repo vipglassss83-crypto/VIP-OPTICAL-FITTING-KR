@@ -1,9 +1,12 @@
 package com.vip.opticalfittingkr
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
@@ -16,9 +19,12 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -31,15 +37,33 @@ class MainActivity : AppCompatActivity() {
 
     private var frameStyleIndex = 0
     private val frameNames = listOf("클래식 뿔테", "메탈 라운드", "하금테 VIP")
-    private val frameColors = listOf(Color.WHITE, Color.parseColor("#FFD54F"), Color.parseColor("#80CBC4"))
+    private val frameColors = listOf(
+        Color.WHITE,
+        Color.parseColor("#FFD54F"),
+        Color.parseColor("#80CBC4")
+    )
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var currentBitmap: Bitmap? = null
+    private var photoUri: Uri? = null
 
-    private val pickImageLauncher =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-            uri?.let { loadPhotoAndDetectFace(it) }
+    private val requestCameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                launchCamera()
+            } else {
+                tvStatus.text = "카메라 권한이 필요합니다"
+            }
+        }
+
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            if (success) {
+                photoUri?.let { loadPhotoAndDetectFace(it) }
+            } else {
+                tvStatus.text = "촬영이 취소되었습니다"
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +77,8 @@ class MainActivity : AppCompatActivity() {
         tvTintLabel = findViewById(R.id.tvTintLabel)
         seekTint = findViewById(R.id.seekTint)
 
+        findViewById<Button>(R.id.btnPickPhoto).text = "카메라 촬영"
+
         updateFrameBitmap()
         setupTouchDrag()
         setupControls()
@@ -60,7 +86,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupControls() {
         findViewById<Button>(R.id.btnPickPhoto).setOnClickListener {
-            pickImageLauncher.launch("image/*")
+            checkCameraPermissionAndOpen()
         }
 
         findViewById<Button>(R.id.btnFrameStyle).setOnClickListener {
@@ -89,6 +115,26 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun checkCameraPermissionAndOpen() {
+        when {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED -> launchCamera()
+            else -> requestCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchCamera() {
+        val imageDir = File(cacheDir, "images").apply { mkdirs() }
+        val photoFile = File(imageDir, "fitting_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(
+            this,
+            "${applicationContext.packageName}.fileprovider",
+            photoFile
+        )
+        photoUri = uri
+        takePictureLauncher.launch(uri)
+    }
+
     private fun setupTouchDrag() {
         ivFrameOverlay.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -112,37 +158,46 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadPhotoAndDetectFace(uri: Uri) {
-        contentResolver.openInputStream(uri)?.use { stream ->
-            val bitmap = BitmapFactory.decodeStream(stream) ?: return
-            currentBitmap = bitmap
-            ivPhoto.setImageBitmap(bitmap)
-            ivFrameOverlay.translationX = 0f
-            ivFrameOverlay.translationY = 0f
+        val rawBitmap = contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream)
+        } ?: return
 
-            val options = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .build()
-            val detector = FaceDetection.getClient(options)
-            val image = InputImage.fromBitmap(bitmap, 0)
-
-            tvStatus.text = "얼굴 위치 분석 중..."
-            detector.process(image)
-                .addOnSuccessListener { faces ->
-                    if (faces.isNotEmpty()) {
-                        val face = faces[0]
-                        val widthScale = (face.boundingBox.width().toFloat() / bitmap.width.toFloat())
-                            .coerceIn(0.65f, 1.5f)
-                        ivFrameOverlay.scaleX = widthScale
-                        ivFrameOverlay.scaleY = widthScale
-                        tvStatus.text = "얼굴 인식 완료 (${frameNames[frameStyleIndex]}) · 드래그로 위치 미세조정"
-                    } else {
-                        tvStatus.text = "얼굴을 못 찾았습니다 · 드래그로 직접 맞춰주세요"
-                    }
-                }
-                .addOnFailureListener {
-                    tvStatus.text = "분석 실패 · 드래그로 프레임을 맞춰주세요"
-                }
+        val bitmap = if (rawBitmap.width > rawBitmap.height) {
+            Matrix().apply { postRotate(90f) }.let { matrix ->
+                Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+            }
+        } else {
+            rawBitmap
         }
+
+        currentBitmap = bitmap
+        ivPhoto.setImageBitmap(bitmap)
+        ivFrameOverlay.translationX = 0f
+        ivFrameOverlay.translationY = 0f
+
+        val options = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .build()
+        val detector = FaceDetection.getClient(options)
+        val image = InputImage.fromBitmap(bitmap, 0)
+
+        tvStatus.text = "얼굴 위치 분석 중..."
+        detector.process(image)
+            .addOnSuccessListener { faces ->
+                if (faces.isNotEmpty()) {
+                    val face = faces[0]
+                    val widthScale = (face.boundingBox.width().toFloat() / bitmap.width.toFloat())
+                        .coerceIn(0.65f, 1.5f)
+                    ivFrameOverlay.scaleX = widthScale
+                    ivFrameOverlay.scaleY = widthScale
+                    tvStatus.text = "얼굴 인식 완료 (${frameNames[frameStyleIndex]}) · 드래그로 위치 미세조정"
+                } else {
+                    tvStatus.text = "얼굴을 못 찾았습니다 · 드래그로 직접 맞춰주세요"
+                }
+            }
+            .addOnFailureListener {
+                tvStatus.text = "분석 실패 · 드래그로 프레임을 맞춰주세요"
+            }
     }
 
     private fun updateFrameBitmap() {
