@@ -22,30 +22,22 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Build Debug APK
+      - name: Build and Collect APK
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x gradlew
-            CMD="./gradlew assembleDebug --no-daemon"
+            ./gradlew assembleDebug --no-daemon
           else
-            CMD="gradle assembleDebug --no-daemon"
+            gradle assembleDebug --no-daemon
           fi
 
-          for i in 1 2 3 4; do
-            eval "$CMD" && break
-            echo "Build attempt $i failed. Retrying in 20s..."
-            sleep 20
-          done
-
-          echo "=== 생성된 APK 파일 찾기 ==="
-          find . -name "*.apk" -print || true
+          mkdir -p apk_out
+          find . -path "./apk_out" -prune -o -name "*.apk" -type f -exec cp -v {} apk_out/ \;
+          ls -la apk_out/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            **/build/outputs/apk/debug/*.apk
-            **/*.apk
+          path: apk_out/*.apk
           if-no-files-found: warn
