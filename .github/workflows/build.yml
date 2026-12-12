@@ -18,16 +18,22 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: 'gradle'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
 
       - name: Build Debug APK
         run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            CMD="./gradlew assembleDebug --no-daemon"
+          else
+            CMD="gradle assembleDebug --no-daemon"
+          fi
+
           for i in 1 2 3 4; do
-            ./gradlew assembleDebug --no-daemon --refresh-dependencies && break
-            echo "Build attempt $i failed (possible 429 rate limit). Retrying in 20s..."
+            eval "$CMD" && break
+            echo "Build attempt $i failed. Retrying in 20s..."
             sleep 20
           done
 
