@@ -4,8 +4,11 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
@@ -22,18 +25,42 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity() {
+
+    private data class TintOption(
+        val name: String,
+        val englishLabel: String,
+        val red: Int,
+        val green: Int,
+        val blue: Int,
+        val defaultDensity: Int,
+        val tip: String
+    )
 
     private lateinit var ivPhoto: ImageView
     private lateinit var ivFrameOverlay: ImageView
     private lateinit var vTintOverlay: View
     private lateinit var tvStatus: TextView
+    private lateinit var tvSelectedTintInfo: TextView
     private lateinit var tvTintLabel: TextView
     private lateinit var seekTint: SeekBar
 
+    private val tintOptions = listOf(
+        TintOption("투명", "Clear", 255, 255, 255, 0, "눈매와 표정이 그대로 드러나 실내·상담용으로 자연스러움"),
+        TintOption("브라운", "Brown", 139, 87, 42, 35, "인상이 부드러워지며 야외·운전 시 눈부심 완화에 적합"),
+        TintOption("그린", "Green", 68, 122, 76, 25, "눈의 피로를 줄이고 차분하면서 세련된 느낌 연출"),
+        TintOption("블루", "Blue", 48, 108, 178, 20, "시원하고 도시적인 인상을 주며 가벼운 포인트로 활용 가능"),
+        TintOption("옐로우", "Yellow", 224, 182, 48, 15, "흐린 날이나 저조도 환경에서 시야 대비감을 살리는 톤"),
+        TintOption("퍼플", "Purple", 142, 92, 178, 25, "감각적인 패션 포인트를 주며 부드러운 컬러 밸런스 형성"),
+        TintOption("변색그레이", "Photo Gray", 42, 46, 52, 45, "햇빛 환경에서 선글라스처럼 차분하고 깔끔한 톤 변화")
+    )
+
+    private var selectedTintIndex = 0
     private var currentBitmap: Bitmap? = null
     private var lastFace: Face? = null
     private var photoUri: Uri? = null
@@ -64,58 +91,59 @@ class MainActivity : AppCompatActivity() {
         ivFrameOverlay = findViewById(R.id.ivFrameOverlay)
         vTintOverlay = findViewById(R.id.vTintOverlay)
         tvStatus = findViewById(R.id.tvStatus)
+        tvSelectedTintInfo = findViewById(R.id.tvSelectedTintInfo)
         tvTintLabel = findViewById(R.id.tvTintLabel)
         seekTint = findViewById(R.id.seekTint)
 
-        // 실제 착용 안경 진단 모드에 맞춰 버튼 문구 정리
         ivFrameOverlay.setImageBitmap(null)
         ivFrameOverlay.visibility = View.GONE
-
-        vTintOverlay.setBackgroundColor(Color.BLACK)
         vTintOverlay.alpha = 0f
-        vTintOverlay.bringToFront()
+        vTintOverlay.visibility = View.GONE
 
         findViewById<Button>(R.id.btnPickPhoto).text = "착용샷 촬영"
         findViewById<Button>(R.id.btnFrameStyle).text = "다시 진단"
         findViewById<Button>(R.id.btnAiRecommend).text = "어울림 분석"
 
+        seekTint.max = 80
+        seekTint.progress = tintOptions[selectedTintIndex].defaultDensity
+        updateTintLabels()
+
         setupControls()
     }
 
     private fun setupControls() {
+        val tintButtons = listOf(
+            findViewById<Button>(R.id.btnTintClear),
+            findViewById<Button>(R.id.btnTintBrown),
+            findViewById<Button>(R.id.btnTintGreen),
+            findViewById<Button>(R.id.btnTintBlue),
+            findViewById<Button>(R.id.btnTintYellow),
+            findViewById<Button>(R.id.btnTintPurple),
+            findViewById<Button>(R.id.btnTintGray)
+        )
+
+        tintButtons.forEachIndexed { index, button ->
+            button.setOnClickListener {
+                selectTint(index)
+            }
+        }
+
         findViewById<Button>(R.id.btnPickPhoto).setOnClickListener {
             checkCameraPermissionAndOpen()
         }
 
         findViewById<Button>(R.id.btnFrameStyle).setOnClickListener {
-            val bmp = currentBitmap
-            if (bmp == null) {
-                tvStatus.text = "먼저 착용 중인 안경 사진을 촬영해 주세요"
-                return@setOnClickListener
-            }
-            val face = lastFace
-            if (face == null) {
-                tvStatus.text = "얼굴이 인식되지 않았습니다. 정면이 잘 보이게 다시 찍어보세요"
-                return@setOnClickListener
-            }
-            tvStatus.text = buildFittingDiagnosis(face, bmp)
+            refreshDiagnosis()
         }
 
         findViewById<Button>(R.id.btnAiRecommend).setOnClickListener {
-            val bmp = currentBitmap
-            val face = lastFace
-            if (bmp == null || face == null) {
-                tvStatus.text = "착용샷을 촬영하면 얼굴 비율과 틴트 어울림을 분석합니다"
-                return@setOnClickListener
-            }
-            tvStatus.text = buildFittingDiagnosis(face, bmp)
+            refreshDiagnosis()
         }
 
         seekTint.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                tvTintLabel.text = "렌즈 틴트 비교: $progress%"
-                vTintOverlay.alpha = (progress / 100f) * 0.45f
-                vTintOverlay.bringToFront()
+                updateTintLabels()
+                applyLensTintPreview()
 
                 val bmp = currentBitmap
                 val face = lastFace
@@ -127,6 +155,109 @@ class MainActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
+    }
+
+    private fun selectTint(index: Int) {
+        selectedTintIndex = index
+        val option = tintOptions[index]
+        seekTint.progress = option.defaultDensity
+        updateTintLabels()
+        applyLensTintPreview()
+
+        val bmp = currentBitmap
+        val face = lastFace
+        if (bmp != null && face != null) {
+            tvStatus.text = buildFittingDiagnosis(face, bmp)
+        } else {
+            tvStatus.text = "선택된 틴트: ${option.name} (${option.defaultDensity}%) · 착용샷을 촬영해 보세요"
+        }
+    }
+
+    private fun updateTintLabels() {
+        val option = tintOptions[selectedTintIndex]
+        val density = seekTint.progress
+        tvSelectedTintInfo.text = "틴트 렌즈 색상: ${option.name} (${option.englishLabel})"
+        tvTintLabel.text = "렌즈 농도 조절: $density%"
+    }
+
+    private fun refreshDiagnosis() {
+        val bmp = currentBitmap
+        if (bmp == null) {
+            tvStatus.text = "먼저 착용 중인 안경 사진을 촬영해 주세요"
+            return
+        }
+        val face = lastFace
+        if (face == null) {
+            tvStatus.text = "얼굴이 인식되지 않았습니다. 정면이 잘 보이게 다시 찍어보세요"
+            return
+        }
+        applyLensTintPreview()
+        tvStatus.text = buildFittingDiagnosis(face, bmp)
+    }
+
+    private fun applyLensTintPreview() {
+        val base = currentBitmap ?: return
+        val face = lastFace
+        val progress = seekTint.progress
+        val option = tintOptions[selectedTintIndex]
+
+        if (face == null || progress <= 0 || option.name == "투명") {
+            ivPhoto.setImageBitmap(base)
+            return
+        }
+
+        val result = base.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+
+        val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+        val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        val box = face.boundingBox
+
+        val eyeDist = if (leftEye != null && rightEye != null) {
+            hypot((rightEye.x - leftEye.x).toDouble(), (rightEye.y - leftEye.y).toDouble()).toFloat()
+        } else {
+            box.width() * 0.36f
+        }
+
+        val leftCenterX = leftEye?.x ?: (box.left + box.width() * 0.32f)
+        val leftCenterY = leftEye?.y ?: (box.top + box.height() * 0.38f)
+        val rightCenterX = rightEye?.x ?: (box.left + box.width() * 0.68f)
+        val rightCenterY = rightEye?.y ?: (box.top + box.height() * 0.38f)
+
+        val lensWidth = eyeDist * 0.72f
+        val lensHeight = eyeDist * 0.54f
+        val cornerRadius = lensHeight * 0.28f
+
+        val tintAlpha = ((progress / 80f) * 205f).toInt().coerceIn(0, 215)
+        val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(tintAlpha, option.red, option.green, option.blue)
+            style = Paint.Style.FILL
+        }
+
+        val midX = (leftCenterX + rightCenterX) / 2f
+        val midY = (leftCenterY + rightCenterY) / 2f
+
+        canvas.save()
+        canvas.rotate(-face.headEulerAngleZ, midX, midY)
+
+        val leftLens = RectF(
+            leftCenterX - lensWidth / 2f,
+            leftCenterY - lensHeight / 2f,
+            leftCenterX + lensWidth / 2f,
+            leftCenterY + lensHeight / 2f
+        )
+        val rightLens = RectF(
+            rightCenterX - lensWidth / 2f,
+            rightCenterY - lensHeight / 2f,
+            rightCenterX + lensWidth / 2f,
+            rightCenterY + lensHeight / 2f
+        )
+
+        canvas.drawRoundRect(leftLens, cornerRadius, cornerRadius, tintPaint)
+        canvas.drawRoundRect(rightLens, cornerRadius, cornerRadius, tintPaint)
+        canvas.restore()
+
+        ivPhoto.setImageBitmap(result)
     }
 
     private fun checkCameraPermissionAndOpen() {
@@ -175,7 +306,6 @@ class MainActivity : AppCompatActivity() {
         lastFace = null
 
         ivPhoto.setImageBitmap(bitmap)
-        vTintOverlay.bringToFront()
 
         val options = FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
@@ -192,6 +322,7 @@ class MainActivity : AppCompatActivity() {
                 if (faces.isNotEmpty()) {
                     val face = faces[0]
                     lastFace = face
+                    applyLensTintPreview()
                     tvStatus.text = buildFittingDiagnosis(face, bitmap)
                 } else {
                     tvStatus.text = "얼굴을 찾지 못했습니다 · 정면 조명에서 다시 촬영해 주세요"
@@ -221,7 +352,6 @@ class MainActivity : AppCompatActivity() {
 
         var score = 88
 
-        // 정면 각도 및 고개 기울기 체크
         val postureNote = when {
             headTurnY > 22f -> {
                 score -= 6
@@ -237,7 +367,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 얼굴 비율 기반 프레임/밸런스 조언
         val shapeNote = when {
             aspectRatio >= 0.86f -> {
                 "넓은/둥근 계열 얼굴 비율 → 각진 쉐입이나 상단 포인트 테가 시선을 분산시켜 잘 어울림"
@@ -250,9 +379,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 양쪽 눈 좌표 기반 좌우 수평/중심 체크
-        val leftEye = face.getLandmark(com.google.mlkit.vision.face.FaceLandmark.LEFT_EYE)
-        val rightEye = face.getLandmark(com.google.mlkit.vision.face.FaceLandmark.RIGHT_EYE)
+        val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)
+        val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)
         val eyeBalanceNote = if (leftEye != null && rightEye != null) {
             val dy = abs(leftEye.position.y - rightEye.position.y)
             val faceCenterX = box.exactCenterX()
@@ -273,14 +401,9 @@ class MainActivity : AppCompatActivity() {
             "눈 랜드마크 기준 기본 피팅 상태 확인됨"
         }
 
-        // 현재 틴트 슬라이더 기준 어울림 평가
-        val tintProgress = seekTint.progress
-        val tintNote = when (tintProgress) {
-            0 -> "무틴트(클리어) 상태 — 눈동자와 표정이 그대로 드러나 실내·상담용으로 자연스러움"
-            in 1..25 -> "연한 틴트($tintProgress%) — 눈매가 은은히 보이면서 눈부심을 줄여 일상·실내 착용에 적합"
-            in 26..50 -> "미디엄 틴트($tintProgress%) — 야외·드라이빙 시 눈 피로를 낮추며 패션 포인트가 살아남"
-            else -> "진한 틴트($tintProgress%) — 강한 햇빛 차단에 유리하나 실내에서는 어두워 보일 수 있음"
-        }
+        val option = tintOptions[selectedTintIndex]
+        val density = seekTint.progress
+        val tintNote = "${option.name} 틴트($density%) — ${option.tip}"
 
         val distanceNote = if (faceWidthRatio < 0.28f) {
             " (조금 더 가까이 찍으면 디테일이 더 정확해집니다)"
