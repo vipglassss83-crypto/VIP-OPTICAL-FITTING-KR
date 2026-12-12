@@ -19,14 +19,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Build and Collect APK
+      - name: Install Gradle 8.7 and Build APK
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip -d /opt/gradle
+          export PATH="/opt/gradle/gradle-8.7/bin:$PATH"
+          gradle -v
+          gradle assembleDebug --no-daemon --stacktrace
 
           mkdir -p apk_out
           find . -path "./apk_out" -prune -o -name "*.apk" -type f -exec cp -v {} apk_out/ \;
