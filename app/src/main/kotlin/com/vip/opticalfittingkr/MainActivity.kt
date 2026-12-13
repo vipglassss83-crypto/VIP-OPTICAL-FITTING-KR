@@ -54,30 +54,44 @@ class MainActivity : AppCompatActivity() {
 
     private var selectedTintName = "브라운 (Brown)"
     private var selectedTintColor = Color.rgb(138, 86, 46)
-    // 은은한 틴트 느낌을 위해 기본 농도 28%
     private var tintDensity = 28
     private var selectedShape = FrameShape.BOSTON
+    private var showVirtualFrame = true
 
     private val pickImageLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             uri ?: return@registerForActivityResult
-            val bitmap = decodeOrientedBitmap(uri) ?: return@registerForActivityResult
-            setAnalyzedPhoto(bitmap)
+            runCatching {
+                val bitmap = decodeOrientedBitmap(uri) ?: return@registerForActivityResult
+                setAnalyzedPhoto(bitmap)
+            }.onFailure {
+                tvDiagnosisResult.text = "사진을 불러오는 중 문제가 발생했습니다. 다른 사진으로 시도해 주세요."
+            }
         }
 
     private val takePhotoLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val data = result.data ?: return@registerForActivityResult
-            val uri = data.data
-            val bitmap = when {
-                uri != null -> decodeOrientedBitmap(uri)
-                else -> {
-                    @Suppress("DEPRECATION")
-                    data.extras?.get("data") as? Bitmap
+            runCatching {
+                val data = result.data
+                val uri = data?.data
+                val bitmap = when {
+                    uri != null -> decodeOrientedBitmap(uri)
+                    else -> {
+                        @Suppress("DEPRECATION")
+                        (data?.extras?.get("data") as? Bitmap)?.let { cap ->
+                            Bitmap.createScaledBitmap(cap, cap.width * 2, cap.height * 2, true)
+                        }
+                    }
                 }
-            } ?: return@registerForActivityResult
-            setAnalyzedPhoto(bitmap)
+                if (bitmap != null) {
+                    setAnalyzedPhoto(bitmap)
+                } else {
+                    tvDiagnosisResult.text = "촬영된 사진을 가져오지 못했습니다. '사진 선택'을 이용해 주세요."
+                }
+            }.onFailure {
+                tvDiagnosisResult.text = "카메라 사진 처리 중 오류가 발생했습니다. '사진 선택'을 이용해 주세요."
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +106,7 @@ class MainActivity : AppCompatActivity() {
         seekDensity = findViewById(R.id.seekDensity)
 
         tintOverlayView = TintOverlayView(this)
+        overlayContainer.removeAllViews()
         overlayContainer.addView(
             tintOverlayView,
             FrameLayout.LayoutParams(
@@ -100,25 +115,30 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // 기존 색상 버튼 중 일부를 활용해 렌즈 모양(사각 / 보스턴 / 라운드) 전환도 지원
         findViewById<Button>(R.id.btnTintPurple).apply {
-            text = "모양:${selectedShape.label}"
+            text = "테:${selectedShape.label}"
             setOnClickListener {
                 selectedShape = when (selectedShape) {
                     FrameShape.BOSTON -> FrameShape.SQUARE
                     FrameShape.SQUARE -> FrameShape.ROUND
                     FrameShape.ROUND -> FrameShape.BOSTON
                 }
-                text = "모양:${selectedShape.label}"
-                tintOverlayView.setFrameShape(selectedShape)
-                lastDetectedFace?.let { updateDiagnosisText(it) }
+                showVirtualFrame = true
+                text = "테:${selectedShape.label}"
+                tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
+                currentBitmap?.let { bmp ->
+                    lastDetectedFace?.let { face ->
+                        applyFaceLandmarksToOverlay(bmp, face)
+                        updateDiagnosisText(face)
+                    }
+                }
             }
         }
 
         seekDensity.progress = tintDensity
         updateTintLabels()
         tintOverlayView.setTint(selectedTintColor, tintDensity)
-        tintOverlayView.setFrameShape(selectedShape)
+        tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
 
         bindTintButtons()
         bindControls()
@@ -128,23 +148,37 @@ class MainActivity : AppCompatActivity() {
         currentBitmap = bitmap
         ivFacePhoto.setImageBitmap(bitmap)
         tintOverlayView.resetAdjustment()
-        ivFacePhoto.post { detectFaceAndPlaceTint(bitmap) }
+        ivFacePhoto.post {
+            if (!isFinishing && !isDestroyed) {
+                detectFaceAndPlaceTint(bitmap)
+            }
+        }
     }
 
     private fun bindTintButtons() {
         findViewById<Button>(R.id.btnTintClear).setOnClickListener {
+            showVirtualFrame = !showVirtualFrame
+            tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
             updateTint("투명 (Clear)", Color.TRANSPARENT, 0)
         }
         findViewById<Button>(R.id.btnTintBrown).setOnClickListener {
+            showVirtualFrame = true
+            tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
             updateTint("브라운 (Brown)", Color.rgb(138, 86, 46), tintDensity.coerceIn(18, 45).takeIf { it > 0 } ?: 28)
         }
         findViewById<Button>(R.id.btnTintGreen).setOnClickListener {
+            showVirtualFrame = true
+            tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
             updateTint("그린 (Green)", Color.rgb(54, 102, 74), tintDensity.coerceIn(18, 45).takeIf { it > 0 } ?: 26)
         }
         findViewById<Button>(R.id.btnTintBlue).setOnClickListener {
+            showVirtualFrame = true
+            tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
             updateTint("블루 (Blue)", Color.rgb(58, 104, 158), tintDensity.coerceIn(15, 40).takeIf { it > 0 } ?: 22)
         }
         findViewById<Button>(R.id.btnTintYellow).setOnClickListener {
+            showVirtualFrame = true
+            tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
             updateTint("옐로우 (Yellow)", Color.rgb(212, 168, 44), tintDensity.coerceIn(15, 40).takeIf { it > 0 } ?: 24)
         }
     }
@@ -152,7 +186,6 @@ class MainActivity : AppCompatActivity() {
     private fun bindControls() {
         seekDensity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                // 과도한 불투명도를 막아 렌즈가 자연스럽게 비치도록 상한 50% 적용
                 val capped = progress.coerceAtMost(50)
                 if (progress != capped) {
                     seekBar?.progress = capped
@@ -167,20 +200,18 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         })
 
-        // 사진 촬영 버튼
         findViewById<Button>(R.id.btnResetTint).apply {
             text = "사진 촬영"
             setOnClickListener {
-                val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-                if (cameraIntent.resolveActivity(packageManager) != null) {
+                runCatching {
+                    val cameraIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     takePhotoLauncher.launch(cameraIntent)
-                } else {
+                }.onFailure {
                     pickImageLauncher.launch("image/*")
                 }
             }
         }
 
-        // 사진 선택 버튼
         findViewById<Button>(R.id.btnPickPhoto).apply {
             text = "사진 선택"
             setOnClickListener {
@@ -188,14 +219,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 안경테 어울림 분석 및 위치 리셋 버튼
         findViewById<Button>(R.id.btnAnalyze).apply {
             text = "어울림 분석"
             setOnClickListener {
                 val bitmap = currentBitmap
                 if (bitmap == null) {
-                    tvDiagnosisResult.text = "먼저 '사진 촬영' 또는 '사진 선택'으로 착용샷을 불러와 주세요."
+                    tvDiagnosisResult.text = "먼저 '사진 촬영' 또는 '사진 선택'으로 얼굴/착용샷을 불러와 주세요."
                 } else {
+                    showVirtualFrame = true
+                    tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
                     tintOverlayView.resetAdjustment()
                     detectFaceAndPlaceTint(bitmap)
                 }
@@ -220,7 +252,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun detectFaceAndPlaceTint(bitmap: Bitmap) {
         val options = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .build()
 
@@ -229,20 +261,37 @@ class MainActivity : AppCompatActivity() {
 
         detector.process(inputImage)
             .addOnSuccessListener { faces ->
+                if (isFinishing || isDestroyed) return@addOnSuccessListener
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 if (face == null) {
-                    tvDiagnosisResult.text = "얼굴을 찾지 못했습니다. 정면 착용샷으로 다시 시도해 주세요."
+                    tvDiagnosisResult.text = "얼굴을 찾지 못했습니다. 정면 사진으로 다시 시도해 주세요."
                     return@addOnSuccessListener
                 }
+
+                // 맨얼굴 비율에 맞춰 추천 안경테 모양 자동 제안
+                val faceW = face.boundingBox.width().toFloat().coerceAtLeast(1f)
+                val faceH = face.boundingBox.height().toFloat().coerceAtLeast(1f)
+                val ratio = faceH / faceW
+                selectedShape = when {
+                    ratio > 1.32f -> FrameShape.BOSTON
+                    ratio < 1.14f -> FrameShape.SQUARE
+                    else -> FrameShape.BOSTON
+                }
+                findViewById<Button>(R.id.btnTintPurple).text = "테:${selectedShape.label}"
+                showVirtualFrame = true
+                tintOverlayView.setFrameShape(selectedShape, showVirtualFrame)
+
                 lastDetectedFace = face
                 applyFaceLandmarksToOverlay(bitmap, face)
                 updateDiagnosisText(face)
             }
             .addOnFailureListener {
-                tvDiagnosisResult.text = "얼굴 분석 중 오류가 발생했습니다. 다시 시도해 주세요."
+                if (!isFinishing && !isDestroyed) {
+                    tvDiagnosisResult.text = "얼굴 분석 중 문제가 발생했습니다. 다시 시도해 주세요."
+                }
             }
             .addOnCompleteListener {
-                detector.close()
+                runCatching { detector.close() }
             }
     }
 
@@ -250,6 +299,7 @@ class MainActivity : AppCompatActivity() {
         val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
         val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
         if (leftEye == null || rightEye == null) return
+        if (ivFacePhoto.width <= 0 || ivFacePhoto.height <= 0) return
 
         val rect = computeFitCenterRect(
             bitmap.width,
@@ -265,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         val secondEye = if (p1.x <= p2.x) p2 else p1
 
         val eyeDistance = hypot(secondEye.x - firstEye.x, secondEye.y - firstEye.y)
-        val lensWidth = eyeDistance * 0.84f
+        val lensWidth = eyeDistance * 0.86f
         val lensHeight = when (selectedShape) {
             FrameShape.SQUARE -> lensWidth * 0.72f
             FrameShape.BOSTON -> lensWidth * 0.80f
@@ -297,20 +347,16 @@ class MainActivity : AppCompatActivity() {
             else -> "균형 잡힌 계란형"
         }
 
-        val frameFitComment = when {
-            ratio > 1.32f && selectedShape == FrameShape.BOSTON ->
-                "세로 비율이 길어 보스턴·라운드 프레임이 시선을 분산시켜 균형감이 좋습니다."
-            ratio < 1.14f && selectedShape == FrameShape.SQUARE ->
-                "얼굴 폭 대비 사각 프레임 라인이 또렷하게 잡혀 인상이 단정해 보입니다."
-            eyeToFaceRatio > 0.40f ->
-                "눈 사이 간격과 프레임 폭이 안정적이며, 과도하게 큰 테보다는 적당한 림 두께가 잘 어울립니다."
-            else ->
-                "눈높이 및 중심 축이 안정적으로 잡혀 착용 중인 안경테 밸런스가 양호합니다."
+        val recommendedFrame = when {
+            ratio > 1.32f -> "보스턴·라운드 아세테이트 추천 (세로 길이 완화)"
+            ratio < 1.14f -> "스퀘어·하금/각진 프레임 추천 (인상 또렷함 강조)"
+            eyeToFaceRatio > 0.40f -> "미디엄 사이즈 보스턴·메탈 콤비 추천"
+            else -> "보스턴·스퀘어 데일리 프레임 추천"
         }
 
-        val score = (97 - (tilt * 0.9f) - (abs(ratio - 1.23f) * 18f)).toInt().coerceIn(80, 96)
+        val fitScore = (97 - (tilt * 0.9f) - (abs(ratio - 1.23f) * 18f)).toInt().coerceIn(80, 96)
         val balanceText = if (tilt < 4f) {
-            "정면 수평 밸런스 안정적 (${"%.1f".format(tilt)}°)"
+            "정면 수평 밸런스 양호 (${"%.1f".format(tilt)}°)"
         } else {
             "고개 기울기 ${"%.1f".format(tilt)}° 보정 반영"
         }
@@ -320,15 +366,15 @@ class MainActivity : AppCompatActivity() {
             selectedTintName.startsWith("옐로우") -> "흐린 날이나 저조도 환경에서 시야 대비감을 살리는 톤"
             selectedTintName.startsWith("그린") -> "눈 피로를 줄이고 자연광 색감을 편안하게 유지하는 톤"
             selectedTintName.startsWith("블루") -> "시원하고 세련된 인상을 주며 실내·포인트 스타일에 활용 가능"
-            else -> "프레임 라인과 얼굴 균형을 기본 상태로 확인 중"
+            else -> "추천 안경테와 틴트 조합 확인 중"
         }
 
         tvDiagnosisResult.text = buildString {
-            appendLine("어울림 점수 ${score}점 · $faceShape · 렌즈모양 ${selectedShape.label}")
-            appendLine("• 테 어울림 평가: $frameFitComment")
+            appendLine("어울림 점수 ${fitScore}점 · $faceShape · 현재 씌운 테: ${selectedShape.label}")
+            appendLine("• 추천 안경테: $recommendedFrame")
             appendLine("• 정렬 상태: $balanceText")
             appendLine("• 틴트 추천: $selectedTintName (${tintDensity}%) — $tintAdvice")
-            append("• 테 모양과 안 맞으면 사진 위를 한 손가락으로 끌어 이동, 두 손가락으로 크기 조절하세요.")
+            append("• 가상 안경테/틴트는 한 손가락 드래그로 이동, 두 손가락 핀치로 크기 조절하세요.")
         }
     }
 
@@ -345,16 +391,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun decodeOrientedBitmap(uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1600 || bounds.outHeight / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val raw = contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it)
+            BitmapFactory.decodeStream(it, null, decodeOpts)
         } ?: return null
 
-        val orientation = contentResolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        val orientation = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
         val matrix = Matrix()
         when (orientation) {
@@ -365,7 +425,9 @@ class MainActivity : AppCompatActivity() {
         return if (matrix.isIdentity) {
             raw
         } else {
-            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (rotated != raw) raw.recycle()
+            rotated
         }
     }
 }
@@ -387,10 +449,18 @@ class TintOverlayView(context: Context) : View(context) {
     private var tintColor = Color.rgb(138, 86, 46)
     private var densityPercent = 28
     private var frameShape = FrameShape.BOSTON
+    private var showFrame = true
 
-    // 은은한 틴트 느낌을 위해 블러와 낮은 알파값 적용
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
+    }
+
+    private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.argb(175, 35, 38, 46)
     }
 
     private val scaleDetector = ScaleGestureDetector(
@@ -410,8 +480,9 @@ class TintOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setFrameShape(shape: FrameShape) {
+    fun setFrameShape(shape: FrameShape, drawFrame: Boolean) {
         frameShape = shape
+        showFrame = drawFrame
         invalidate()
     }
 
@@ -455,31 +526,55 @@ class TintOverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         val left = leftEyeCenter ?: return
         val right = rightEyeCenter ?: return
-        if (densityPercent <= 0 || tintColor == Color.TRANSPARENT) return
 
-        // 최대 50% 농도일 때도 약 115 알파까지만 사용해 사진의 눈/안경테 디테일이 살아남도록 설정
-        val alpha = ((densityPercent / 100f) * 230f).toInt().coerceIn(0, 120)
-        fillPaint.color = Color.argb(
-            alpha,
-            Color.red(tintColor),
-            Color.green(tintColor),
-            Color.blue(tintColor)
-        )
-
+        val lx = left.x + offsetX
+        val ly = left.y + offsetY
+        val rx = right.x + offsetX
+        val ry = right.y + offsetY
         val w = baseLensW * userScale
         val h = baseLensH * userScale
 
-        drawLensByShape(canvas, left.x + offsetX, left.y + offsetY, w, h, tiltDeg)
-        drawLensByShape(canvas, right.x + offsetX, right.y + offsetY, w, h, tiltDeg)
+        val hasTint = densityPercent > 0 && tintColor != Color.TRANSPARENT
+        if (hasTint) {
+            val alpha = ((densityPercent / 100f) * 230f).toInt().coerceIn(0, 120)
+            fillPaint.color = Color.argb(
+                alpha,
+                Color.red(tintColor),
+                Color.green(tintColor),
+                Color.blue(tintColor)
+            )
+            drawLensShape(canvas, lx, ly, w, h, tiltDeg, fillPaint)
+            drawLensShape(canvas, rx, ry, w, h, tiltDeg, fillPaint)
+        }
+
+        // 맨얼굴일 때 추천 안경테(좌우 프레임 + 브릿지)를 얹어 미리보기
+        if (showFrame) {
+            framePaint.strokeWidth = (w * 0.065f).coerceIn(4f, 11f)
+            drawLensShape(canvas, lx, ly, w, h, tiltDeg, framePaint)
+            drawLensShape(canvas, rx, ry, w, h, tiltDeg, framePaint)
+
+            val bridgeStartX = lx + (w * 0.45f)
+            val bridgeEndX = rx - (w * 0.45f)
+            if (bridgeEndX > bridgeStartX) {
+                val midX = (bridgeStartX + bridgeEndX) / 2f
+                val midY = ((ly + ry) / 2f) - (h * 0.14f)
+                val bridgePath = Path().apply {
+                    moveTo(bridgeStartX, ly - h * 0.14f)
+                    quadTo(midX, midY - h * 0.08f, bridgeEndX, ry - h * 0.14f)
+                }
+                canvas.drawPath(bridgePath, framePaint)
+            }
+        }
     }
 
-    private fun drawLensByShape(
+    private fun drawLensShape(
         canvas: Canvas,
         cx: Float,
         cy: Float,
         w: Float,
         h: Float,
-        angleDeg: Float
+        angleDeg: Float,
+        paint: Paint
     ) {
         val hw = w / 2f
         val hh = h / 2f
@@ -503,7 +598,7 @@ class TintOverlayView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(angleDeg)
-        canvas.drawPath(path, fillPaint)
+        canvas.drawPath(path, paint)
         canvas.restore()
     }
 }
