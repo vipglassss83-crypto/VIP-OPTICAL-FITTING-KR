@@ -22,12 +22,14 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -49,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentBitmap: Bitmap? = null
     private var lastDetectedFace: Face? = null
+    private var pendingCameraUri: Uri? = null
 
     private var selectedTintName = "브라운 (Brown)"
     private var selectedTintColor = Color.rgb(138, 86, 46)
@@ -66,14 +69,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    // FileProvider 설정 없이 카메라 앱에서 바로 비트맵을 받는 안정적인 방식
-    private val takePhotoPreviewLauncher =
-        registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap: Bitmap? ->
-            if (bitmap == null) {
-                tvDiagnosisResult.text = "촬영이 취소되었거나 사진을 받지 못했습니다. 다시 눌러 주세요."
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success: Boolean ->
+            val uri = pendingCameraUri
+            if (!success || uri == null) {
+                tvDiagnosisResult.text = "카메라 촬영이 취소되었거나 실패했습니다."
                 return@registerForActivityResult
             }
-            setAnalyzedPhoto(bitmap)
+            runCatching {
+                val bitmap = decodeOrientedBitmap(uri) ?: return@runCatching
+                setAnalyzedPhoto(bitmap)
+            }.onFailure {
+                tvDiagnosisResult.text = "촬영된 사진을 불러오는 중 오류가 발생했습니다."
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -123,6 +131,22 @@ class MainActivity : AppCompatActivity() {
 
         bindTintButtons()
         bindControls()
+    }
+
+    private fun launchCameraCapture() {
+        runCatching {
+            val imagesDir = File(cacheDir, "images").apply { mkdirs() }
+            val photoFile = File(imagesDir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                photoFile
+            )
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure { e ->
+            tvDiagnosisResult.text = "카메라 실행 오류: ${e.message ?: "FileProvider 설정을 확인해 주세요."}"
+        }
     }
 
     private fun setAnalyzedPhoto(bitmap: Bitmap) {
@@ -178,12 +202,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnResetTint).apply {
             text = "사진 촬영"
             setOnClickListener {
-                runCatching {
-                    takePhotoPreviewLauncher.launch(null)
-                }.onFailure {
-                    tvDiagnosisResult.text = "카메라를 열 수 없어 갤러리로 전환합니다."
-                    pickImageLauncher.launch("image/*")
-                }
+                launchCameraCapture()
             }
         }
 
