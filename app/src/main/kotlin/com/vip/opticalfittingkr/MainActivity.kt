@@ -64,9 +64,9 @@ class MainActivity : AppCompatActivity() {
     private var lastDetectedFace: Face? = null
     private var pendingCameraUri: Uri? = null
 
-    private var selectedTintName = "브라운 (Brown)"
-    private var selectedTintColor = Color.rgb(138, 86, 46)
-    private var tintDensity = 28
+    private var selectedTintName = "그린 (Green)"
+    private var selectedTintColor = Color.rgb(54, 102, 74)
+    private var tintDensity = 26
     private var selectedShape = FrameShape.BOSTON
 
     private val soundHandler = Handler(Looper.getMainLooper())
@@ -127,14 +127,13 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // 사진 영역 상단에 노래방 점수처럼 띄울 점수 배너 추가
         tvTopScoreBanner = TextView(this).apply {
-            text = "어울림 점수 대기 중 · --점"
+            text = ""
             textSize = 15f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            val dp = (resources.displayMetrics.density).toInt()
+            val dp = resources.displayMetrics.density.toInt()
             setPadding(14 * dp, 7 * dp, 14 * dp, 7 * dp)
             background = GradientDrawable().apply {
                 setColor(Color.argb(215, 32, 34, 44))
@@ -164,7 +163,7 @@ class MainActivity : AppCompatActivity() {
                 currentBitmap?.let { bmp ->
                     lastDetectedFace?.let { face ->
                         applyFaceLandmarksToOverlay(bmp, face)
-                        updateDiagnosisText(face, playSound = true)
+                        updateDiagnosisText(bmp, face, playSound = true)
                     }
                 }
             }
@@ -256,7 +255,11 @@ class MainActivity : AppCompatActivity() {
                 tintDensity = capped
                 updateTintLabels()
                 tintOverlayView.setTint(selectedTintColor, capped)
-                lastDetectedFace?.let { updateDiagnosisText(it, playSound = false) }
+                val bmp = currentBitmap
+                val face = lastDetectedFace
+                if (bmp != null && face != null) {
+                    updateDiagnosisText(bmp, face, playSound = false)
+                }
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
@@ -282,7 +285,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val bitmap = currentBitmap
                 if (bitmap == null) {
-                    tvDiagnosisResult.text = "먼저 '사진 촬영' 또는 '사진 선택'으로 착용샷을 불러와 주세요."
+                    tvDiagnosisResult.text = "먼저 '사진 촬영' 또는 '사진 선택'으로 사진을 불러와 주세요."
                 } else {
                     tintOverlayView.resetAdjustment()
                     detectFaceAndPlaceTint(bitmap)
@@ -298,7 +301,11 @@ class MainActivity : AppCompatActivity() {
         seekDensity.progress = tintDensity
         updateTintLabels()
         tintOverlayView.setTint(color, tintDensity)
-        lastDetectedFace?.let { updateDiagnosisText(it, playSound = false) }
+        val bmp = currentBitmap
+        val face = lastDetectedFace
+        if (bmp != null && face != null) {
+            updateDiagnosisText(bmp, face, playSound = false)
+        }
     }
 
     private fun updateTintLabels() {
@@ -310,33 +317,56 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val toneGen = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
             if (score >= 88) {
-                // 고득점: 띠-링-딩! 경쾌한 팡파레 톤
                 toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
                 soundHandler.postDelayed({
                     runCatching { toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 130) }
                 }, 130)
                 soundHandler.postDelayed({
-                    runCatching {
-                        toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 200)
-                    }
+                    runCatching { toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 200) }
                     soundHandler.postDelayed({
                         runCatching { toneGen.release() }
                     }, 240)
                 }, 280)
             } else if (score >= 75) {
-                // 무난: 띠링~
                 toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 160)
                 soundHandler.postDelayed({
                     runCatching { toneGen.release() }
                 }, 200)
             } else {
-                // 아쉬운 점수: 삑-
                 toneGen.startTone(ToneGenerator.TONE_PROP_NACK, 260)
                 soundHandler.postDelayed({
                     runCatching { toneGen.release() }
                 }, 300)
             }
         }
+    }
+
+    // 눈 주변 림(테) 밝기 대비를 대략 살펴 안경 착용 여부를 가늠
+    private fun looksLikeWearingGlasses(bitmap: Bitmap, face: Face): Boolean {
+        val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position ?: return false
+        val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position ?: return false
+        val eyeSpan = hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y)
+        if (eyeSpan < 16f) return false
+
+        fun sampleEyeRimContrast(eye: PointF): Float {
+            val r = (eyeSpan * 0.34f).toInt().coerceAtLeast(6)
+            val cx = eye.x.toInt().coerceIn(r, bitmap.width - r - 1)
+            val cy = eye.y.toInt().coerceIn(r, bitmap.height - r - 1)
+            if (cx <= r || cy <= r) return 0f
+
+            fun luma(x: Int, y: Int): Float {
+                val c = bitmap.getPixel(x, y)
+                return 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
+            }
+
+            val topLuma = luma(cx, (cy - r).coerceAtLeast(0))
+            val bottomLuma = luma(cx, (cy + r).coerceAtMost(bitmap.height - 1))
+            val innerLuma = luma(cx, cy)
+            return maxOf(abs(topLuma - innerLuma), abs(bottomLuma - innerLuma))
+        }
+
+        val avgContrast = (sampleEyeRimContrast(leftEye) + sampleEyeRimContrast(rightEye)) / 2f
+        return avgContrast >= 36f
     }
 
     private fun detectFaceAndPlaceTint(bitmap: Bitmap) {
@@ -354,12 +384,12 @@ class MainActivity : AppCompatActivity() {
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 if (face == null) {
                     tvTopScoreBanner.visibility = View.INVISIBLE
-                    tvDiagnosisResult.text = "얼굴을 찾지 못했습니다. 정면 착용샷으로 다시 시도해 주세요."
+                    tvDiagnosisResult.text = "얼굴을 찾지 못했습니다. 정면 사진으로 다시 시도해 주세요."
                     return@addOnSuccessListener
                 }
                 lastDetectedFace = face
                 applyFaceLandmarksToOverlay(bitmap, face)
-                updateDiagnosisText(face, playSound = true)
+                updateDiagnosisText(bitmap, face, playSound = true)
             }
             .addOnFailureListener {
                 if (!isFinishing && !isDestroyed) {
@@ -403,7 +433,7 @@ class MainActivity : AppCompatActivity() {
         tintOverlayView.setEyes(firstEye, secondEye, lensWidth, lensHeight, tiltAngle)
     }
 
-    private fun updateDiagnosisText(face: Face, playSound: Boolean) {
+    private fun updateDiagnosisText(bitmap: Bitmap, face: Face, playSound: Boolean) {
         val tilt = abs(face.headEulerAngleZ)
         val faceW = face.boundingBox.width().toFloat().coerceAtLeast(1f)
         val faceH = face.boundingBox.height().toFloat().coerceAtLeast(1f)
@@ -422,6 +452,38 @@ class MainActivity : AppCompatActivity() {
             ratio > 1.32f -> "세로가 다소 긴 계란·긴 얼굴형"
             ratio < 1.14f -> "가로 볼륨이 안정적인 둥근·각진 얼굴형"
             else -> "가로·세로 균형이 고른 계란형"
+        }
+
+        val hasGlasses = looksLikeWearingGlasses(bitmap, face)
+        val dp = resources.displayMetrics.density
+
+        if (!hasGlasses) {
+            // 안경 미착용(맨얼굴)일 때는 어울림 점수를 띄우지 않음
+            tvTopScoreBanner.text = "맨얼굴 · 안경 미착용"
+            tvTopScoreBanner.background = GradientDrawable().apply {
+                setColor(Color.argb(220, 68, 72, 86))
+                cornerRadius = 20f * dp
+            }
+            tvTopScoreBanner.visibility = View.VISIBLE
+
+            val recommendedShape = when {
+                ratio > 1.32f -> "보스턴·라운드 프레임 (세로 비율 완화)"
+                ratio < 1.14f -> "스퀘어·하금 프레임 (윤곽 정리 및 또렷한 인상)"
+                else -> "보스턴·스퀘어 데일리 프레임 (균형감 유지)"
+            }
+
+            tvDiagnosisResult.text = buildString {
+                appendLine("현재 안경 미착용 상태 ($faceShape)")
+                appendLine("• 안경테 조화 평가: 안경을 착용하지 않은 사진이라 착용 테 어울림 점수는 표시하지 않았습니다.")
+                appendLine("• 추천 프레임 스타일: $recommendedShape")
+                appendLine("")
+                appendLine("용도별 추천 틴트 색상 및 장점")
+                appendLine("• 주간 운전·야외 활동 — 브라운 (25~35%): 청색광 산란을 줄여 도로·표지판 대비가 선명해지고 인상이 따뜻하고 부드러워 보입니다.")
+                appendLine("• 장시간 외출·산책 — 그린 (20~30%): 빛을 고르게 걸러 색 왜곡이 적고 장시간 착용해도 눈 피로가 덜합니다.")
+                appendLine("• 야간 운전·흐린 날 — 옐로우 (15~25%): 어둡고 흐린 환경에서 윤곽 대비감을 끌어올려 사물 구분이 또렷해집니다.")
+                append("• 실내 조명·데일리 포인트 — 블루 (15~25%): 형광등·실내 눈부심을 가볍게 완화하면서 깔끔하고 세련된 인상을 줍니다.")
+            }
+            return
         }
 
         val proportionDetail = when {
@@ -463,7 +525,6 @@ class MainActivity : AppCompatActivity() {
             else -> Color.argb(230, 168, 44, 52)
         }
 
-        val dp = resources.displayMetrics.density
         tvTopScoreBanner.text = "${score}점 · $verdictLabel"
         tvTopScoreBanner.background = GradientDrawable().apply {
             setColor(bannerColor)
@@ -566,8 +627,8 @@ class TintOverlayView(context: Context) : View(context) {
     private var lastTouchX = 0f
     private var lastTouchY = 0f
 
-    private var tintColor = Color.rgb(138, 86, 46)
-    private var densityPercent = 28
+    private var tintColor = Color.rgb(54, 102, 74)
+    private var densityPercent = 26
     private var lensShape = FrameShape.BOSTON
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
